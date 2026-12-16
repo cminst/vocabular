@@ -312,7 +312,7 @@ def preflight(output,plan,model,generator,table,contexts,cases):
         identical_KL_max_gradient=float(x.grad.abs().max()),all_checks_before_optimizer_updates=True))
 
 
-def trial(output,plan,arm,case,model,generator,catalog,base_table,contexts,controls):
+def trial(output,plan,arm,case,model,generator,catalog,base_table,contexts,controls,checkpoint_commit=None):
     phrase=case['phrase'];key=str(phrase['input_id'])+'-'+arm['id'];directory=output/'trials'/key;directory.mkdir(parents=True,exist_ok=True)
     config=dict(run_config_sha256=digest(output/'config.json'),input_id=phrase['input_id'],arm=arm,optimizer=plan['optimizer'],steps=1000,trainable_values=2048)
     checked_json(directory/'config.json',config);identity=digest(directory/'config.json')
@@ -347,6 +347,7 @@ def trial(output,plan,arm,case,model,generator,catalog,base_table,contexts,contr
             trajectory=torch.stack(trajectory),records=records,train_seconds=seconds,torch_rng=torch.get_rng_state(),cuda_rng=[s.cpu() for s in torch.cuda.get_rng_state_all()])
         save_torch(native,value)
         if durable:save_torch(directory/f'checkpoint-{step:04d}.pt',value)
+        if checkpoint_commit is not None:checkpoint_commit()
     if step==0:save(durable=True)
     state(output,'running',key,step)
     reason='1000-update screen completed'
@@ -367,6 +368,7 @@ def trial(output,plan,arm,case,model,generator,catalog,base_table,contexts,contr
             values=evaluate(model,table,row,case,step);append(directory,records,dict(kind='evaluation',**values))
             write_json(directory/'status.json',dict(stage='running',completed=step,total=1000,latest=values))
             state(output,'running',key,step,latest=values)
+            if checkpoint_commit is not None:checkpoint_commit()
             print(f'{key} step{step}: original={values["response"]!r}; unseen={values["unseen_copy_count"]}/5; randomMSE={values["random_monitor_mse"]:.6f}',flush=True)
         if step in plan['checkpoint_steps']:save(durable=True)
     save()

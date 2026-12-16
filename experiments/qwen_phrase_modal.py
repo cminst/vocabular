@@ -7,8 +7,6 @@ Original FP32 initial vectors are transported, not recomputed on a new GPU.
 from datetime import datetime,timedelta,timezone
 import json
 from pathlib import Path
-import threading
-import time
 
 import numpy as np
 import torch
@@ -170,15 +168,7 @@ def execute(inputs,backbone,output,arm_id,input_id,commit):
     if not receipt.exists():
         baseline,gradients=native_check(model,generator,table,case,[arm],contexts)
         write_json(receipt,dict(baseline=baseline,gradients=gradients,passed=True));commit()
-    stop=threading.Event();errors=[]
-    def sync():
-        while not stop.wait(5):
-            try:commit()
-            except Exception as error:errors.append(repr(error));stop.set()
-    writer=threading.Thread(target=sync,daemon=True);writer.start()
     try:
-        result=trial(output,plan,arm,case,model,generator,catalog,table,contexts,controls)
-        if errors:raise RuntimeError('checkpoint commit failed: '+str(errors))
-        return result
+        return trial(output,plan,arm,case,model,generator,catalog,table,contexts,controls,checkpoint_commit=commit)
     finally:
-        stop.set();writer.join();commit()
+        commit()
