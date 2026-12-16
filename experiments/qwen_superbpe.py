@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import cached_property
 from hashlib import sha256
 import json
 import os
@@ -16,6 +17,8 @@ from typing import Iterable
 from unicodedata import normalize
 
 from tokenizers import Tokenizer
+
+from experiments.qwen_supermerge_rules import SupermergeRules, complete_pretokens
 
 
 BASE_MODEL = "Qwen/Qwen3.5-2B-Base"
@@ -164,7 +167,7 @@ def audit_base_tokenizer(
 
 
 class QwenSuperTokenizer:
-    """Use native SuperBPE while retaining all original Qwen token IDs.
+    """Apply learned SuperBPE rules to the exact Hugging Face Qwen tokenization.
 
     Native SuperBPE stores regular tokens before special tokens, so its new
     regular IDs would collide with Qwen's special IDs. This adapter maps new
@@ -180,11 +183,13 @@ class QwenSuperTokenizer:
     ) -> None:
         from boundlessbpe import FastTokenizer
 
-        _, specials, regular = _source_details(tokenizer_json)
+        source, specials, regular = _source_details(tokenizer_json)
         if any(item["id"] >= output_vocab_size for item in specials):
             raise ValueError("original special token exceeds the fixed output vocabulary")
         self.native = FastTokenizer()
         self.native.load(str(super_model))
+        self._source = source
+        self._model_path = super_model
         self.regular_base = regular
         self.regular_total = self.native.get_vocab_size(False)
         if self.regular_total < regular:
@@ -199,7 +204,41 @@ class QwenSuperTokenizer:
         if self.native.get_vocab_size(True) != self.regular_total + len(specials):
             raise ValueError("native SuperBPE special-token count differs from Qwen")
 
+    @cached_property
+    def original(self) -> Tokenizer:
+        return Tokenizer.from_str(json.dumps(self._source))
+
+    @cached_property
+    def _without_special(self) -> Tokenizer:
+        return Tokenizer.from_str(json.dumps({**self._source, "added_tokens": []}))
+
+    @cached_property
+    def _rules(self) -> SupermergeRules:
+        return SupermergeRules(self._model_path, self._source["model"]["vocab"])
+
+    def merge_qwen(self, ids, eligible) -> tuple[list[int], list[int]]:
+        """Extend original IDs and return the original boundaries each token ends at."""
+        # Negate original added-token IDs so they cannot collide with a new
+        # token's native ID or become operands in a learned merge.
+        merge_ids = [int(i) if i < self.regular_base else -int(i) for i in ids]
+        merged, ends = self._rules.apply(merge_ids, eligible)
+        return [-i if i < 0 else self._from_native(i) for i in merged], ends
+
     def encode(self, text: str, *, allowed_special: str = "all") -> list[int]:
+        text = normalize("NFC", text)
+        if allowed_special == "none_raise":
+            if any(item["content"] in text for item in self._source["added_tokens"]):
+                raise ValueError("text contains an added Qwen token")
+        elif allowed_special not in ("all", "none"):
+            raise ValueError(f"unknown added-token policy: {allowed_special}")
+        tokenizer = self._without_special if allowed_special == "none" else self.original
+        encoded = tokenizer.encode(text, add_special_tokens=False)
+        ids = encoded.ids
+        eligible = complete_pretokens(ids, encoded.word_ids, self.regular_base)
+        return self.merge_qwen(ids, eligible)[0]
+
+    def encode_native(self, text: str, *, allowed_special: str = "all") -> list[int]:
+        """Reproduce the original native encoding for saved experiment comparisons."""
         native_ids = self.native.encode(normalize("NFC", text), allowed_special)
         return self.map_native_ids(native_ids)
 

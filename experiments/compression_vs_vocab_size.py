@@ -6,6 +6,7 @@ from time import perf_counter
 
 from datasets import load_dataset
 
+from experiments.bpe_prefix import prefix_tokenizer_json
 from experiments.tokenizer_eval_fineweb import (
     DEFAULT_CONFIG,
     DEFAULT_DATASET,
@@ -37,8 +38,11 @@ def prepare_heldout_text(
             metadata = migrate_heldout_text(text_path, metadata_path, metadata)
         print(f"Using cached held-out text: {text_path}", flush=True)
         return metadata
-    if text_path.exists() or metadata_path.exists() or temporary_path.exists():
+    if text_path.exists() or metadata_path.exists():
         raise ValueError(f"incomplete held-out text cache in {output_dir}")
+    if temporary_path.exists():
+        print(f"Discarding interrupted cache write: {temporary_path}", flush=True)
+        temporary_path.unlink()
     if skip_bytes < 0 or eval_bytes < 1:
         raise ValueError("skip bytes must be nonnegative and eval bytes must be positive")
 
@@ -107,33 +111,6 @@ def migrate_heldout_text(text_path: Path, metadata_path: Path, metadata: dict) -
     metadata["format"] = CACHE_FORMAT
     metadata_path.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
     return metadata
-
-
-def prefix_tokenizer_json(source_path: Path, vocab_size: int) -> str:
-    source = json.loads(source_path.read_text(encoding="utf-8"))
-    model = source.get("model", {})
-    if model.get("type") != "BPE":
-        raise ValueError(f"source tokenizer is not BPE: {source_path}")
-    vocab = model.get("vocab")
-    merges = model.get("merges")
-    if not isinstance(vocab, dict) or not isinstance(merges, list):
-        raise ValueError(f"source tokenizer has an invalid BPE model: {source_path}")
-
-    full_vocab_size = len(vocab)
-    base_vocab_size = full_vocab_size - len(merges)
-    if not 0 < base_vocab_size <= vocab_size <= full_vocab_size:
-        raise ValueError(
-            f"vocab size must be between {base_vocab_size:,} and {full_vocab_size:,}"
-        )
-    if set(vocab.values()) != set(range(full_vocab_size)):
-        raise ValueError("BPE vocabulary IDs must be contiguous from zero")
-
-    merge_count = vocab_size - base_vocab_size
-    source["model"]["vocab"] = {
-        token: token_id for token, token_id in vocab.items() if token_id < vocab_size
-    }
-    source["model"]["merges"] = merges[:merge_count]
-    return json.dumps(source)
 
 
 def vocabulary_sizes(source_path: Path, step: int) -> list[int]:
